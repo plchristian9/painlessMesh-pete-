@@ -13,6 +13,10 @@
 #include "painlessMeshSTA.h"
 #include "painlessMesh.h"
 
+#ifdef ESP32
+#include "esp_wifi.h"
+#endif
+
 extern painlessMesh* staticThis;
 
 void ICACHE_FLASH_ATTR painlessMesh::stationManual(
@@ -106,7 +110,24 @@ void ICACHE_FLASH_ATTR StationScan::stationScan() {
     staticThis->debugMsg(CONNECTION, "stationScan(): %s\n", ssid.c_str());
 
 #ifdef ESP32
-    WiFi.scanNetworks(true, true);
+    if (mesh->_meshHidden) {
+        // Targeted active scan: sends directed probe requests for our specific
+        // SSID. Hidden mesh APs respond with the SSID in the probe response,
+        // so only our nodes appear in results. This prevents false positives
+        // from other hidden networks and is more reliable than passive scanning.
+        wifi_scan_config_t scan_config;
+        memset(&scan_config, 0, sizeof(scan_config));
+        scan_config.ssid    = (uint8_t*)ssid.c_str();
+        scan_config.bssid   = NULL;
+        scan_config.channel = mesh->_meshChannel; // single-channel scan is faster
+        scan_config.show_hidden = true;
+        scan_config.scan_type = WIFI_SCAN_TYPE_ACTIVE;
+        scan_config.scan_time.active.min = 100;
+        scan_config.scan_time.active.max = 300;
+        esp_wifi_scan_start(&scan_config, false); // false = non-blocking
+    } else {
+        WiFi.scanNetworks(true, false); // async, show_hidden not needed
+    }
 #elif defined(ESP8266)
     WiFi.scanNetworksAsync([&](int networks) { this->scanComplete(); }, true);
 #endif
@@ -143,7 +164,7 @@ void ICACHE_FLASH_ATTR StationScan::scanComplete() {
         uint8_t* _bssid   = WiFi.BSSID(i);
 
 
-        _ssid.toCharArray((char*)record.ssid, 32);
+        _ssid.toCharArray((char*)record.ssid, 33); // buffer is 33 bytes; was 32, which silently truncated 32-char SSIDs
         memcpy((void *)&record.bssid, (void *)_bssid, sizeof(record.bssid));
 
         aps.push_back(record);
